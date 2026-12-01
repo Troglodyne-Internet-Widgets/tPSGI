@@ -14,6 +14,7 @@ use POSIX();
 use Mojo::File;
 use IO::Compress::Gzip;
 use Plack::MIME;
+use File::LibMagic;
 use Time::HiRes qw{usleep gettimeofday tv_interval};
 
 # For CGI features
@@ -64,12 +65,6 @@ our %cache_control = (
     revalidate => "no-cache, max-age=0",
     nocache    => "no-store",
     static     => "public, max-age=604800, immutable",
-);
-
-#TODO consider integrating libfile
-#Stuff that isn't in upstream finders
-my %extra_types = (
-    '.docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 );
 
 my $ct = 'Content-type';
@@ -388,6 +383,67 @@ sub routes {
     return $self->{router};
 }
 
+#Stuff that isn't in upstream finders
+my %extra_types = (
+    '.docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+);
+
+=head2 mime_type_from_name($name) = STRING
+
+The Content-Type that the extension of $name says, without a look at any file.
+%extra_types patches in the handful of types that the upstream finders do not
+know about.
+
+=over 4
+
+=item name - Str - a file name, a path, or the path of a URL
+
+=back
+
+Returns Str, the MIME type, or undef for an extension that is unknown, or no
+extension.
+
+    my $mime = TPSGI::mime_type_from_name( URI->new($url)->path );
+
+=cut
+
+sub mime_type_from_name ($name) {
+    my $ext = '.' . Mojo::File->new($name)->extname();
+    return Plack::MIME->mime_type($ext) || $extra_types{$ext};
+}
+
+=head2 mime_type($file) = STRING
+
+Figure out the Content-Type of a file.
+
+Tries the extension first, with mime_type_from_name(), as that is cheap and
+right nearly all of the time.  It falls back to libmagic, which sniffs the
+contents of the file, only when the extension tells nothing.
+
+=over 4
+
+=item file - Str - the path of the file
+
+=back
+
+Returns Str, the MIME type, or undef if even libmagic cannot say.  Dies, with
+the reason, when the extension tells nothing and the file cannot be read.
+
+    my $mime = TPSGI::mime_type("www/assets/$name");
+
+=cut
+
+sub mime_type ($file) {
+    my $mt = mime_type_from_name($file);
+    return $mt if $mt;
+
+    # libmagic reports a file that it cannot open as its type, so open it here for the reason.
+    open( my $fh, '<', $file ) or die "Cannot read $file to find its type: $!\n";
+    close($fh)                 or die "Cannot read $file to find its type: $!\n";
+    state $magic = File::LibMagic->new;
+    return $magic->info_from_filename($file)->{mime_type} || undef;
+}
+
 =head2 serve($fullpath, $path, $start, $streaming, $ranges, $last_fetch, $deflate)
 
 Serve a file, with options to stream and cache the output.  A request with
@@ -397,7 +453,9 @@ linked into F<www/static> under C<tpsgi_dir>, and sent whole.  It is sent
 compressed with gzip only when the client takes gzip and C<compress_types> in
 F<~/.tpsgi.ini> names its type.  The list is empty by default, so that a proxy
 in front, which can keep one copy and compress it for each client, does the
-compressing.  A file that cannot be opened gets a 403.
+compressing.  The type of the file is what mime_type() says, or text/plain
+when even libmagic cannot say.  A file that is not there gets a 404, and one
+that cannot be opened gets a 403.
 
 =over 4
 
@@ -430,34 +488,27 @@ sub serve {    ## no critic (ProhibitManyArgs) -- routers call it with these, in
     $last_fetch ||= 0;
     $deflate    ||= 0;
 
-    my $mf  = Mojo::File->new($path);
-    my $ext = '.' . $mf->extname();
-    my $ft;
-    if ($ext) {
-        $ft = Plack::MIME->mime_type($ext) if $ext;
-        $ft ||= $extra_types{$ext}         if exists $extra_types{$ext};
-    }
-    $ft ||= $content_types{text};
-
-    my @headers = ( $ct => $ft );
-
-    #TODO use static Cache-Control for everything but JS/CSS?
-    push( @headers, 'Cache-control' => $cache_control{revalidate} );
-
-    push( @headers, 'Accept-Ranges' => 'bytes' );
-
     $self->DEBUG("FETCH $path");
-    my $mt         = ( stat($path) )[9];
-    my $sz         = ( stat(_) )[7];
-    my @gm         = gmtime($mt);
-    my $now_string = strftime( "%a, %d %b %Y %H:%M:%S GMT", @gm );
-    my $code       = $mt > $last_fetch ? 200 : 304;
-
-    push( @headers, "Last-Modified" => $now_string );
-    push( @headers, 'Vary'          => 'Accept-Encoding' );
 
     # The handle is the body of the response, so the server closes it.
     if ( open( my $fh, '<', $path ) ) {    ## no critic (RequireBriefOpen)
+        my $ft      = mime_type($path) // $content_types{text};
+        my @headers = ( $ct => $ft );
+
+        #TODO use static Cache-Control for everything but JS/CSS?
+        push( @headers, 'Cache-control' => $cache_control{revalidate} );
+
+        push( @headers, 'Accept-Ranges' => 'bytes' );
+
+        my $mt         = ( stat($fh) )[9];
+        my $sz         = ( stat(_) )[7];
+        my @gm         = gmtime($mt);
+        my $now_string = strftime( "%a, %d %b %Y %H:%M:%S GMT", @gm );
+        my $code       = $mt > $last_fetch ? 200 : 304;
+
+        push( @headers, "Last-Modified" => $now_string );
+        push( @headers, 'Vary'          => 'Accept-Encoding' );
+
         return $self->serve_ranges( $fh, $ranges, size => $sz, headers => {@headers}, fullpath => $fullpath ) if @$ranges && $streaming;
 
         # Transfer-encoding: chunked
@@ -510,6 +561,12 @@ sub serve {    ## no critic (ProhibitManyArgs) -- routers call it with these, in
         push( @headers, 'Server-Timing'  => "file;dur=" . ( tv_interval($start) * 1000 ) );
 
         return [ $code, \@headers, [$dfh] ];
+    }
+
+    # respond() serves only a file that is there, but a route may name one that is not.
+    if ( $!{ENOENT} ) {
+        $self->INFO("GET 404 $fullpath");
+        return [ 404, [ $ct => $content_types{text} ], ["Not Found"] ];
     }
 
     $self->INFO("GET 403 $fullpath");

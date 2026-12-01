@@ -476,6 +476,70 @@ subtest 'serve, and compress_types' => sub {
     chdir $oldcwd or die "Could not chdir back to $oldcwd: $!";
 };
 
+subtest 'mime_type_from_name' => sub {
+    is( TPSGI::mime_type_from_name('/bogus/clip.mp4'), 'video/mp4', 'an extension that Plack knows gives its type' );
+    like( TPSGI::mime_type_from_name('/bogus/a.docx'), qr/wordprocessingml/, 'and one that only the extra types know' );
+    is( TPSGI::mime_type_from_name('/watch'),         undef, 'a name with no extension gives none' );
+    is( TPSGI::mime_type_from_name('/bogus/x.qqqzz'), undef, 'and so does an extension that nobody knows' );
+};
+
+subtest 'mime_type' => sub {
+    my $mdir = tempdir( CLEANUP => 1 );
+    Mojo::File->new("$mdir/notes.qqqzz")->spew("just some words\n");
+    Mojo::File->new("$mdir/empty.qqqzz")->spew('');
+
+    is( TPSGI::mime_type("$mdir/missing.mp4"), 'video/mp4',     'a known extension is enough, and the file is not read' );
+    is( TPSGI::mime_type("$mdir/notes.qqqzz"), 'text/plain',    'an unknown extension gets the type from what is in the file' );
+    is( TPSGI::mime_type("$mdir/empty.qqqzz"), 'inode/x-empty', 'an empty file has a type too, and is no error' );
+    my $missing = dies { TPSGI::mime_type("$mdir/missing.qqqzz") };
+    like( $missing, qr/(?-x:Cannot read \S+missing[.]qqqzz)/, 'a file that is not there, with nothing in its name to go by, dies with its name' );
+    like( $missing, qr/(?-x:No such file or directory)/,      '...and the reason' );
+
+    # root reads a file of any mode, so only another user can see the refusal.
+    if ( $> != 0 ) {
+        chmod( 0, "$mdir/notes.qqqzz" ) or die "chmod: $!";
+        like( dies { TPSGI::mime_type("$mdir/notes.qqqzz") }, qr/(?-x:Permission denied)/, 'and so does a file that this user cannot read' );
+    }
+};
+
+subtest 'serve, and the type of the file' => sub {
+    my $tpsgi_dir = tempdir( CLEANUP => 1 );
+    my $tpsgi     = bless( { %options, ip => '0.0.0.0', tpsgi_dir => $tpsgi_dir }, 'TPSGI' );
+    my $oldcwd    = Cwd::getcwd();
+    chdir $tpsgi_dir or die "Could not chdir to $tpsgi_dir: $!";
+    File::Path::make_path('www');
+    Mojo::File->new('www/notes.qqqzz')->spew("just some words\n");
+    Mojo::File->new('www/blob.qqqzz')->spew( pack( q{C*}, 0, 1, 2, 255, 254, 0, 16 ) x 64 );
+
+    # The status and the headers as a hash, or what serve() died of.
+    my sub served ($path) {
+        my $res;
+        my $died = dies { $res = $tpsgi->serve( "/$path", $path, [ Time::HiRes::gettimeofday() ], 0, [], 0, 0 ) };
+        return ( $died, $res && $res->[0], $res && { @{ $res->[1] } } );
+    }
+
+    my ( $died, $code, $headers ) = served('www/notes.qqqzz');
+    is( $headers->{'Content-type'}, 'text/plain', 'a text file whose extension is unknown is sent as text, as libmagic says' );
+    ( $died, $code, $headers ) = served('www/blob.qqqzz');
+    is( $headers->{'Content-type'}, 'application/octet-stream', 'and a binary one as a blob, rather than as text' );
+
+    for my $missing (qw{www/missing.txt www/missing.qqqzz}) {
+        ( $died, $code ) = served($missing);
+        is( $died, undef, "$missing, which is not there, does not die" );
+        is( $code, 404,   '...and is a 404' );
+    }
+
+    # root reads a file of any mode, so only another user can see the refusal.
+    if ( $> != 0 ) {
+        chmod( 0, 'www/notes.qqqzz' ) or die "chmod: $!";
+        ( $died, $code ) = served('www/notes.qqqzz');
+        is( $died, undef, 'a file that this user cannot read, and whose type only its contents can say, does not die' );
+        is( $code, 403,   '...and is a 403' );
+    }
+
+    chdir $oldcwd or die "Could not chdir back to $oldcwd: $!";
+};
+
 subtest 'respond, with a path that climbs out of www/' => sub {
     my $tpsgi = TPSGI->new( %new_options, routers => ['GoodRouter.pm'] );
     my $ask   = sub ($path) { return $tpsgi->respond( { REQUEST_METHOD => 'GET', PATH_INFO => $path, REQUEST_URI => $path, HTTP_HOST => 'test.test' } ) };
