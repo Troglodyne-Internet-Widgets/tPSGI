@@ -14,3 +14,8 @@ x_system_packages:
     deb: aspell-en
     rpm: aspell-en
     test: aspell --lang=en_US -a
+  # File::LibMagic links libmagic, and its build needs the headers.  mime_type()
+  # asks it for the type of a file whose extension says nothing.
+  libmagic:
+    deb: libmagic-dev
+    rpm: file-devel
