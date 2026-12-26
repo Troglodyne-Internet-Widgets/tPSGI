@@ -41,10 +41,13 @@ F<xt/>, which the hooks do not run.
 
 =item The programs that no test runs
 
-F<call.pl>, the shell scripts in F<bin/> and F<service/>, and the unit template
-in F<service/>.
+F<call.pl>, the shell scripts in F<bin/> and F<service/> other than
+F<bin/build_service>, and the unit template in F<service/>.
 
 =back
+
+F<t/build_service.t> runs F<bin/build_service> on a copy of
+F<service/tpsgi.tmpl>, so the map answers that test for both of them.
 
 Anything else, it leaves unexplained, and the hook then runs every test.  A
 file that a test reads without loading it, such as a template or a fixture,
@@ -58,16 +61,17 @@ my %NO_TESTS = map { $_ => 1 } qw{
   dist.ini weaver.ini prereqs.yml prereqs.json MANIFEST.SKIP cpanfile
   .perltidyrc .perlcriticrc .perlcriticrc.compat .pod_stopwords .preferred_modules.ini .preferred_binaries.ini
   .mailmap .gitignore .gitattributes .tests-covering-map.pl
-  call.pl bin/build_service bin/scan_log_for_warnings.sh
+  call.pl bin/scan_log_for_warnings.sh
 };
 
 return sub {
     my ($path) = @_;
 
-    return q{} if $NO_TESTS{$path};
-    return q{} if $path =~ m{\A(?:git-hooks|[.]github|xt)/};
-    return q{} if $path =~ m{[.]md\z};
-    return q{} if $path =~ m{[.]pod\z} && $path !~ m{\Alib/};
+    return q{}                 if $NO_TESTS{$path};
+    return 't/build_service.t' if $path eq 'bin/build_service' || $path eq 'service/tpsgi.tmpl';
+    return q{}                 if $path =~ m{\A(?:git-hooks|[.]github|xt)/};
+    return q{}                 if $path =~ m{[.]md\z};
+    return q{}                 if $path =~ m{[.]pod\z} && $path !~ m{\Alib/};
 
     # The service's shell script and unit template, which no test runs.
     return q{} if $path =~ m{\Aservice/};

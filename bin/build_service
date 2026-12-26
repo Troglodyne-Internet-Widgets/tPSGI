@@ -4,6 +4,10 @@
 # hand it.
 #
 # Usage: bin/build_service [domain]
+#
+# With a domain, it also links the unit into systemd as $domain.service and
+# reloads systemd, so that systemctl start $domain is all that is left.  Without
+# one, it only writes the unit.
 
 set -u
 
@@ -18,6 +22,15 @@ CREDENTIAL=tpsgi-vault
 # override is for a distribution that puts it somewhere else, and for testing
 # this without writing to /etc.
 CREDSTORE=${TPSGI_CREDSTORE:-/etc/credstore.encrypted}
+# Where systemd looks for the unit of a package.  The override is for testing
+# this without writing to /usr/lib.
+UNITDIR=${TPSGI_UNITDIR:-/usr/lib/systemd/system}
+
+# The domain names a file in $UNITDIR, so a slash in it would put the link
+# somewhere else.
+case "$DOMAIN" in
+    */*) echo "A domain has no slash in it: $DOMAIN" >&2; exit 2 ;;
+esac
 
 # An application which keeps secrets needs a key which is not kept where the
 # secrets are.  systemd's credential store is that place: root owned, decrypted
@@ -81,3 +94,22 @@ sed -e "s|__REPLACEME__|$REPLACEME|g" \
     "$REPLACEME/service/tpsgi.tmpl" > "$REPLACEME/service/tpsgi.service"
 
 echo "Wrote $REPLACEME/service/tpsgi.service"
+
+if [ -z "$DOMAIN" ]; then
+    echo "No domain given, so the unit is not linked into $UNITDIR and systemd was not reloaded."
+    exit 0
+fi
+
+# A link rather than a copy, so that the next build_service changes what systemd
+# runs, and -f with -n so that a second run replaces the link.
+sudo ln -sfn "$REPLACEME/service/tpsgi.service" "$UNITDIR/$DOMAIN.service" || {
+    echo "Could not link $UNITDIR/$DOMAIN.service to the unit." >&2
+    exit 1
+}
+echo "Linked $UNITDIR/$DOMAIN.service to it"
+
+sudo systemctl daemon-reload || {
+    echo "Could not reload systemd, so it does not know $DOMAIN.service yet." >&2
+    exit 1
+}
+echo "Reloaded systemd.  systemctl start $DOMAIN starts it."

@@ -2499,7 +2499,10 @@ tpsgi is actively listening on this sock file.
 
 =back
 
-Generally you'll just run bin/build_service and then systemctl start $domain.
+Generally you'll just run C<bin/build_service $domain> and then C<systemctl start $domain>.
+build_service writes F<service/tpsgi.service> from F<service/tpsgi.tmpl>, links
+it as F</usr/lib/systemd/system/$domain.service> with sudo, and reloads systemd.
+Without a domain it only writes the unit, and linking it is up to you.
 It's configured to start as root, then drop privs thanks to Net::Server's capabilities inherited in starman.
 
 =head2 Secrets the application needs
