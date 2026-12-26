@@ -40,8 +40,10 @@ basename
 bashrc
 Baugh
 BOOL
+Bool
 booleans
 bugtracker
+cb
 cetera
 cgi
 CGIs
@@ -102,6 +104,7 @@ EMERG
 ENV
 env
 et
+fh
 filehandle
 filesystem
 filesystems
@@ -109,10 +112,13 @@ filetest
 formatter
 formatters
 FQDN
+fullpath
 George
 GiB
+GlobRef
 GraphQL
 greppable
+gzip
 harakiri
 hardcode
 hardcoded
@@ -143,6 +149,7 @@ LDAP
 LDAPS
 LDIF
 libdir
+libmagic
 lifecycle
 LLC
 lookups
@@ -166,6 +173,7 @@ misconfigured
 misconfigures
 misconfiguring
 mistyped
+msg
 mtime
 MX
 nameserver
@@ -237,6 +245,7 @@ Starman
 starman
 stdin
 stdout
+Str
 Subclasses
 subclasses
 subdir
